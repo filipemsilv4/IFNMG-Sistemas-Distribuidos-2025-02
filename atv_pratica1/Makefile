@@ -51,7 +51,7 @@ endif
 	@echo "🧪 Submetendo a aplicação de teste para o master em $(MASTER_IP)..."
 	@docker exec $(MASTER_CONTAINER_NAME) /opt/spark/bin/spark-submit \
 		--master spark://$(MASTER_IP):7077 \
-		/opt/spark/work-dir/app/wordcount.py
+		/opt/spark/work-dir/app/app.py
 	@echo "🎉 Teste concluído."
 
 clean:
