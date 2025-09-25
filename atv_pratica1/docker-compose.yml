@@ -1,0 +1,8 @@
+services:
+  spark-worker: 
+    image: apache/spark:4.0.1-scala2.13-java21-python3-r-ubuntu
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://10.177.62.132:7077
+    deploy:
+      replicas: 5
