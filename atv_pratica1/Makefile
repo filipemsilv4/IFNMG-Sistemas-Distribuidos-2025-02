@@ -1,63 +1,68 @@
-# configs
+# Makefile
+
+# --- Configurações ---
 IMAGE_NAME := meu-spark-cluster
 IMAGE_TAG  := latest
 MASTER_CONTAINER_NAME := spark-master
 SLAVE_CONTAINER_NAME  := spark-slave
 
-# comandos
-.PHONY: build master slave run-test clean help
+HOST_IP := $(shell ifconfig | grep "inet " | grep -v 127.0.0.1 | awk '{print $$2}')
+MASTER_IP ?= $(HOST_IP)
+
+# --- Comandos ---
+
+.PHONY: build master master-and-slave slave benchmark-single benchmark-cluster clean help
 
 help:
 	@echo "Comandos disponíveis:"
-	@echo "  make build          -> Constrói a imagem Docker do Spark."
-	@echo "  make master         -> Inicia o contêiner do Spark Master."
-	@echo "  make slave          -> Inicia um Spark Slave. OBRIGATÓRIO: make slave MASTER_IP=192.168.1.10"
-	@echo "  make run-test       -> Executa o script de teste no cluster. OBRIGATÓRIO: make run-test MASTER_IP=192.168.1.10"
-	@echo "  make clean          -> Para e remove os contêineres master e slave."
+	@echo "  make build               -> Constrói a imagem Docker do Spark."
+	@echo "  make master              -> Inicia o contêiner do Spark Master APENAS."
+	@echo "  make master-and-slave    -> Inicia o Master e um Slave na mesma máquina."
+	@echo "  make slave MASTER_IP=... -> Inicia um Spark Slave conectando a um master."
+	@echo "  make benchmark-single    -> Roda o teste em modo 'máquina isolada' (local[*])."
+	@echo "  make benchmark-cluster   -> Roda o teste no cluster completo."
+	@echo "  make clean               -> Para e remove todos os contêineres do cluster."
 
 build:
 	@echo "📦 Construindo a imagem Docker '$(IMAGE_NAME):$(IMAGE_TAG)'..."
 	@docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
-	@echo "✅ Imagem construída com sucesso!"
 
 master:
 	@echo "🚀 Iniciando Spark Master..."
-	@docker run -d \
-		--name $(MASTER_CONTAINER_NAME) \
-		-p 8080:8080 \
-		-p 7077:7077 \
-		$(IMAGE_NAME):$(IMAGE_TAG) \
-		/opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
-	@echo "✅ Spark Master iniciado."
-	@echo "👀 Interface Web disponível em: http://localhost:8080"
-	@echo "🔥 Descubra o IP do master com: docker inspect spark-master | grep IPAddress"
+	@docker run -d --name $(MASTER_CONTAINER_NAME) -p 8080:8080 -p 7077:7077 -v "$(shell pwd)":/opt/spark/work-dir $(IMAGE_NAME):$(IMAGE_TAG) /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+	@echo "👀 Interface Web: http://localhost:8080 | IP do Master: $(HOST_IP)"
+
+master-and-slave: master
+	@echo "⚙️  Iniciando um Slave local conectado ao Master..."
+	@docker run -d --name $(SLAVE_CONTAINER_NAME)-local $(IMAGE_NAME):$(IMAGE_TAG) /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://$(HOST_IP):7077
+	@echo "✅ Master e Slave local iniciados. Verifique a UI."
 
 slave:
 ifeq ($(MASTER_IP),)
 	$(error "Erro: MASTER_IP não foi definido. Use: make slave MASTER_IP=<ip_do_master>")
 endif
 	@echo "⚙️  Iniciando Spark Slave e conectando ao master em $(MASTER_IP)..."
-	@docker run -d \
-		--name $(SLAVE_CONTAINER_NAME)-$(shell date +%s) \
-		$(IMAGE_NAME):$(IMAGE_TAG) \
-		/opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker \
-		spark://$(MASTER_IP):7077
-	@echo "✅ Slave iniciado. Verifique a interface web do master para confirmar a conexão."
+	@docker run -d --name $(SLAVE_CONTAINER_NAME)-$(shell date +%s) $(IMAGE_NAME):$(IMAGE_TAG) /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://$(MASTER_IP):7077
+	@echo "✅ Slave iniciado."
 
-run-test:
-ifeq ($(MASTER_IP),)
-	$(error "Erro: MASTER_IP não foi definido. Use: make run-test MASTER_IP=<ip_do_master>")
-endif
-	@echo "🧪 Submetendo a aplicação de teste para o master em $(MASTER_IP)..."
+benchmark-single:
+	@echo "🧪 Executando benchmark em MODO ISOLADO (local[*])..."
 	@docker exec $(MASTER_CONTAINER_NAME) /opt/spark/bin/spark-submit \
-		--master spark://$(MASTER_IP):7077 \
-		/opt/spark/work-dir/app/app.py
-	@echo "🎉 Teste concluído."
+		--master local[*] \
+		/opt/spark/work-dir/app/subset_sum_spark.py
+	@echo "🎉 Benchmark em modo isolado concluído."
+
+benchmark-cluster:
+	@echo "🧪 Executando benchmark no CLUSTER COMPLETO..."
+	@docker exec $(MASTER_CONTAINER_NAME) /opt/spark/bin/spark-submit \
+		--master spark://$(HOST_IP):7077 \
+		/opt/spark/work-dir/app/subset_sum_spark.py
+	@echo "🎉 Benchmark no cluster concluído."
 
 clean:
 	@echo "🧹 Parando e removendo contêineres..."
-	@docker stop $(MASTER_CONTAINER_NAME) >/dev/null 2>&1 || true
-	@docker rm $(MASTER_CONTAINER_NAME) >/dev/null 2>&1 || true
-	@docker ps -a | grep $(SLAVE_CONTAINER_NAME) | awk '{print $$1}' | xargs -I {} docker stop {} >/dev/null 2>&1 || true
-	@docker ps -a | grep $(SLAVE_CONTAINER_NAME) | awk '{print $$1}' | xargs -I {} docker rm {} >/dev/null 2>&1 || true
+	-docker stop $(MASTER_CONTAINER_NAME)
+	-docker rm $(MASTER_CONTAINER_NAME)
+	-docker ps -a -q --filter "name=$(SLAVE_CONTAINER_NAME)" | xargs -r docker stop
+	-docker ps -a -q --filter "name=$(SLAVE_CONTAINER_NAME)" | xargs -r docker rm
 	@echo "✅ Limpeza concluída."
